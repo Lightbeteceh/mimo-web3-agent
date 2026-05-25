@@ -1,6 +1,9 @@
 # MiMo Web3 Agent
 ## Autonomous Web3 AI Agent — MiMo V2.5 Pro × FluxA Wallet
 
+### 🌐 Live Demo
+**[View Landing Page →](https://ziseven.zo.space/mimo-agent)**
+
 ### Problem
 AI agents today can RESEARCH but can't PAY. They can ANALYZE but can't TRANSACT. Web3 services have APIs, but there's no standard way for AI agents to autonomously discover, evaluate, and pay for them.
 
