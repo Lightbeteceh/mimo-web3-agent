@@ -1,17 +1,24 @@
 /**
- * Agent Brain — MiMo V2.5 Pro Integration
- * Core reasoning engine for autonomous task execution
+ * MiMo V2.5 Pro Brain — Core reasoning engine
+ * 
+ * Handles:
+ * - Service evaluation (cost/benefit analysis)
+ * - Decision making (should we pay for this?)
+ * - Multi-step reasoning for complex Web3 tasks
  */
 
 export interface BrainConfig {
   apiKey: string;
   model: string;
   maxContext: number;
+  maxTokensPerTask: number;
+  ownerRules: string[];
 }
 
 export interface BrainResponse {
   content: string;
   tokensUsed: number;
+  decision: 'proceed' | 'skip' | 'manual_review';
   reasoning: string;
 }
 
@@ -24,17 +31,17 @@ export class AgentBrain {
     this.config = config;
   }
 
-  /**
-   * Process a task prompt through MiMo V2.5 Pro
-   */
   async think(prompt: string, context?: string): Promise<BrainResponse> {
-    const fullPrompt = context 
-      ? `Context:\n${context}\n\nTask:\n${prompt}`
-      : prompt;
+    const systemPrompt = `You are an autonomous Web3 agent. Rules:
+${this.config.ownerRules.map(r => `- ${r}`).join('\n')}
+Always respond with JSON: {"decision": "proceed|skip|manual_review", "reasoning": "...", "action": "..."}`;
 
-    this.history.push({ role: 'user', content: fullPrompt });
+    const messages = [
+      { role: 'system', content: systemPrompt },
+      ...this.history,
+      { role: 'user', content: context ? `Context:\n${context}\n\nTask:\n${prompt}` : prompt },
+    ];
 
-    // Call MiMo API (OpenAI-compatible endpoint)
     const response = await fetch('https://api.mimo.xiaomi.com/v1/chat/completions', {
       method: 'POST',
       headers: {
@@ -43,59 +50,37 @@ export class AgentBrain {
       },
       body: JSON.stringify({
         model: this.config.model,
-        messages: this.history,
+        messages,
         max_tokens: 4096,
-        temperature: 0.7,
+        temperature: 0.3, // Lower for more deterministic decisions
       }),
     });
 
     const data = await response.json();
-    const content = data.choices?.[0]?.message?.content || '';
+    const content = data.choices?.[0]?.message?.content || '{}';
     const tokensUsed = data.usage?.total_tokens || 0;
-
     this.tokenUsage += tokensUsed;
+
+    let parsed: any = {};
+    try { parsed = JSON.parse(content); } catch { parsed = { decision: 'manual_review', reasoning: content }; }
+
+    this.history.push({ role: 'user', content: prompt });
     this.history.push({ role: 'assistant', content });
 
     return {
       content,
       tokensUsed,
-      reasoning: this.extractReasoning(content),
+      decision: parsed.decision || 'manual_review',
+      reasoning: parsed.reasoning || '',
     };
   }
 
-  /**
-   * Multi-step reasoning for complex tasks
-   */
-  async reason(task: string, steps: number = 3): Promise<string[]> {
-    const results: string[] = [];
-    let context = '';
-
-    for (let i = 0; i < steps; i++) {
-      const prompt = `Step ${i + 1}/${steps}: ${task}\n\nPrevious context: ${context || 'None'}`;
-      const response = await this.think(prompt);
-      results.push(response.content);
-      context = results.join('\n---\n');
-    }
-
-    return results;
+  async evaluateService(service: any, budget: number): Promise<BrainResponse> {
+    return this.think(
+      `Should I purchase this Web3 service?\n\nService: ${JSON.stringify(service, null, 2)}\nBudget remaining: $${budget} USDC\n\nEvaluate: necessity, cost efficiency, alternatives, risk.`,
+    );
   }
 
-  /**
-   * Get total token usage
-   */
-  getTokenUsage(): number {
-    return this.tokenUsage;
-  }
-
-  /**
-   * Reset conversation history
-   */
-  reset(): void {
-    this.history = [];
-  }
-
-  private extractReasoning(content: string): string {
-    const match = content.match(/<reasoning>([\s\S]*?)<\/reasoning>/);
-    return match?.[1]?.trim() || '';
-  }
+  getTokenUsage(): number { return this.tokenUsage; }
+  reset(): void { this.history = []; }
 }

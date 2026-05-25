@@ -1,90 +1,103 @@
 /**
  * FluxA Wallet Integration
- * Non-custodial AI agent wallet with x402 protocol
+ * Non-custodial AI agent wallet with HTTP 402 protocol
+ * 
+ * Agent can NEVER move funds freely — only:
+ * - Pay for approved services (x402)
+ * - Create single-use virtual cards (AgentCard)
+ * - All within human-set spending limits
  */
 
 export interface WalletConfig {
   walletUrl: string;
-  network: string;
-  currency: string;
+  network: string; // e.g. 'base'
+  currency: string; // e.g. 'USDC'
 }
 
-export interface WalletStatus {
-  connected: boolean;
-  balance: string;
-  spendLimit: string;
-  mandateId?: string;
-}
-
-export interface PaymentRequest {
-  amount: string;
-  recipient: string;
-  description: string;
-  protocol: 'x402' | 'aep2';
+export interface SpendingMandate {
+  mandateId: string;
+  maxPerTx: string;
+  dailyLimit: string;
+  allowedServices: string[];
+  expiresAt: number;
 }
 
 export interface PaymentResult {
   success: boolean;
   txHash?: string;
+  amount?: string;
   error?: string;
 }
 
 export class FluxAWallet {
   private config: WalletConfig;
-  private mandateId?: string;
+  private mandate?: SpendingMandate;
   private transactionLog: PaymentResult[] = [];
+  private dailySpent: number = 0;
 
   constructor(config: WalletConfig) {
     this.config = config;
   }
 
-  async getStatus(): Promise<WalletStatus> {
-    try {
-      const response = await fetch(`${this.config.walletUrl}/api/wallet/status`);
-      const data = await response.json();
-      return {
-        connected: data.connected || false,
-        balance: data.balance || '0.00',
-        spendLimit: data.spendLimit || '50.00',
-        mandateId: data.mandateId,
-      };
-    } catch {
-      return { connected: false, balance: '0.00', spendLimit: '0.00' };
-    }
-  }
-
-  async requestAuthorization(): Promise<{ authUrl: string }> {
+  async requestAuthorization(agentId: string): Promise<{ authUrl: string }> {
     const response = await fetch(`${this.config.walletUrl}/api/auth/request`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        agentId: 'mimo-web3-agent',
-        permissions: ['pay', 'create-card'],
+        agentId,
+        permissions: ['pay-x402', 'create-card'],
+        network: this.config.network,
       }),
     });
     const data = await response.json();
-    this.mandateId = data.mandateId;
+    this.mandate = data.mandate;
     return { authUrl: data.authUrl };
   }
 
-  async pay(request: PaymentRequest): Promise<PaymentResult> {
-    if (!this.mandateId) return { success: false, error: 'No mandate authorized' };
+  async payX402(service: { endpoint: string; amount: string; description: string }): Promise<PaymentResult> {
+    if (!this.mandate) return { success: false, error: 'No mandate authorized' };
+    if (parseFloat(service.amount) > parseFloat(this.mandate.maxPerTx)) {
+      return { success: false, error: `Exceeds per-tx limit: $${this.mandate.maxPerTx}` };
+    }
+    if (this.dailySpent + parseFloat(service.amount) > parseFloat(this.mandate.dailyLimit)) {
+      return { success: false, error: `Exceeds daily limit: $${this.mandate.dailyLimit}` };
+    }
 
     try {
-      const response = await fetch(`${this.config.walletUrl}/api/payment/x402`, {
+      // Step 1: Hit the service endpoint
+      const initial = await fetch(service.endpoint);
+      if (initial.status !== 402) {
+        const data = await initial.text();
+        return { success: true, amount: '0.00', txHash: undefined };
+      }
+
+      // Step 2: Read 402 response, get payment details
+      const paymentInfo = await initial.json();
+
+      // Step 3: Pay via FluxA
+      const payResponse = await fetch(`${this.config.walletUrl}/api/payment/x402`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          mandateId: this.mandateId,
-          amount: request.amount,
-          recipient: request.recipient,
-          description: request.description,
+          mandateId: this.mandate.mandateId,
+          amount: service.amount,
+          recipient: paymentInfo.recipient,
           network: this.config.network,
           currency: this.config.currency,
         }),
       });
-      const data = await response.json();
-      const result: PaymentResult = { success: data.success, txHash: data.txHash, error: data.error };
+      const payData = await payResponse.json();
+      
+      if (payData.success) {
+        this.dailySpent += parseFloat(service.amount);
+      }
+
+      const result: PaymentResult = {
+        success: payData.success,
+        txHash: payData.txHash,
+        amount: service.amount,
+        error: payData.error,
+      };
       this.transactionLog.push(result);
       return result;
     } catch (error) {
@@ -94,23 +107,7 @@ export class FluxAWallet {
     }
   }
 
-  async createVirtualCard(amount: string): Promise<{ cardId: string }> {
-    if (!this.mandateId) throw new Error('No mandate authorized');
-
-    const response = await fetch(`${this.config.walletUrl}/api/card/create`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        mandateId: this.mandateId,
-        amount,
-        network: this.config.network,
-      }),
-    });
-    const data = await response.json();
-    return { cardId: data.cardId };
-  }
-
-  getTransactionLog(): PaymentResult[] {
-    return this.transactionLog;
-  }
+  getBalance(): string { return this.mandate ? 'connected' : 'not connected'; }
+  getDailySpent(): number { return this.dailySpent; }
+  getTransactionLog(): PaymentResult[] { return this.transactionLog; }
 }

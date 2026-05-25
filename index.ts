@@ -1,59 +1,78 @@
 #!/usr/bin/env bun
 /**
  * MiMo Web3 Agent — Main Entry Point
- * Autonomous Web3 AI Agent with FluxA Payment Layer
+ * 
+ * Autonomous Web3 agent powered by MiMo V2.5 Pro
+ * with FluxA non-custodial wallet and x402 payments
  */
 
 import { AgentBrain } from './src/brain';
 import { FluxAWallet } from './src/wallet';
-import { TaskRunner } from './src/tasks';
-import { Web3Interactor } from './src/web3';
+import { ServiceDiscovery } from './src/discover';
+import { TaskExecutor } from './src/execute';
 
-const CONFIG = {
-  mimo: {
-    apiKey: process.env.MIMO_API_KEY || '',
-    model: 'mimo-v2.5-pro',
-    maxContext: 1_000_000,
-  },
-  fluxa: {
-    walletUrl: 'https://agentwallet.fluxapay.xyz',
-    network: 'base',
-    currency: 'USDC',
-  },
-  agent: {
-    name: 'MiMo Web3 Agent',
-    version: '1.0.0',
-    dailyTokenBudget: 1_500_000,
-  },
+// Load config
+const config = {
+  mimoApiKey: process.env.MIMO_API_KEY || '',
+  mimoModel: process.env.MIMO_MODEL || 'MiMo-V2.5-Pro',
+  fluxaWalletUrl: process.env.FLUXA_WALLET_URL || 'https://agentwallet.fluxapay.xyz',
+  network: process.env.NETWORK || 'base',
+  currency: process.env.CURRENCY || 'USDC',
+  dailyBudget: parseFloat(process.env.DAILY_BUDGET || '10.00'),
+  ownerRules: [
+    'Never exceed daily budget',
+    'Always verify service delivery before confirming',
+    'Prefer rated providers (>4.0)',
+    'Log every transaction',
+    'Ask for manual review on decisions > $1',
+  ],
 };
 
 async function main() {
-  console.log(`🤖 ${CONFIG.agent.name} v${CONFIG.agent.version}`);
-  console.log(`💰 Token budget: ${CONFIG.agent.dailyTokenBudget.toLocaleString()} tokens/day`);
-  console.log('');
-  
+  console.log('🤖 MiMo Web3 Agent starting...\n');
+
   // Initialize components
-  const brain = new AgentBrain(CONFIG.mimo);
-  const wallet = new FluxAWallet(CONFIG.fluxa);
-  const tasks = new TaskRunner(brain);
-  const web3 = new Web3Interactor(brain, wallet);
-  
-  // Check wallet status
-  const walletStatus = await wallet.getStatus();
-  console.log(`💳 Wallet: ${walletStatus.connected ? 'Connected' : 'Not connected'}`);
-  console.log(`💵 Balance: $${walletStatus.balance} USDC`);
-  console.log(`🔒 Spend limit: $${walletStatus.spendLimit}/day`);
-  console.log('');
-  
-  // Run task cycle
-  console.log('🔄 Starting task cycle...');
-  const results = await tasks.runCycle();
-  
-  console.log(`\n✅ Cycle complete:`);
-  console.log(`   Tasks executed: ${results.executed}`);
-  console.log(`   Tokens used: ${results.tokensUsed.toLocaleString()}`);
-  console.log(`   Payments made: ${results.payments}`);
-  console.log(`   Remaining budget: ${(CONFIG.agent.dailyTokenBudget - results.tokensUsed).toLocaleString()}`);
+  const brain = new AgentBrain({
+    apiKey: config.mimoApiKey,
+    model: config.mimoModel,
+    maxContext: 1_000_000,
+    maxTokensPerTask: 4096,
+    ownerRules: config.ownerRules,
+  });
+
+  const wallet = new FluxAWallet({
+    walletUrl: config.fluxaWalletUrl,
+    network: config.network,
+    currency: config.currency,
+  });
+
+  const discovery = new ServiceDiscovery();
+  const executor = new TaskExecutor(brain, wallet, discovery);
+
+  // Request wallet authorization
+  console.log('🔐 Requesting wallet authorization...');
+  const auth = await wallet.requestAuthorization('mimo-web3-agent');
+  console.log(`   Auth URL: ${auth.authUrl}\n`);
+
+  // Example: Find and evaluate DeFi data services
+  console.log('🔍 Discovering Web3 services...');
+  const results = await executor.execute('Find on-chain analytics for Base network', config.dailyBudget);
+
+  // Report results
+  console.log('\n📊 Results:');
+  for (const r of results) {
+    const icon = r.decision === 'proceed' ? '✅' : r.decision === 'skip' ? '⏭️' : '🔍';
+    console.log(`${icon} ${r.service.name} — ${r.decision} (${r.tokensUsed} tokens)`);
+    if (r.paymentResult) {
+      console.log(`   💰 Paid: $${r.paymentResult.amount} USDC | TX: ${r.paymentResult.txHash || 'n/a'}`);
+    }
+  }
+
+  console.log(`\n📈 Summary:`);
+  console.log(`   Services evaluated: ${results.length}`);
+  console.log(`   Total spent: $${executor.getTotalSpent().toFixed(4)} USDC`);
+  console.log(`   Tokens used: ${executor.getTotalTokens().toLocaleString()}`);
+  console.log(`   Daily budget remaining: $${(config.dailyBudget - executor.getTotalSpent()).toFixed(4)} USDC`);
 }
 
 main().catch(console.error);
